@@ -26,6 +26,42 @@
 
 using namespace BlockShuffler;
 
+// ── LINK-LABEL WIDTH SETS (PERMANENT, 2026-12-09) ─────────────────────────────
+// T63 passed on macOS and failed on Windows CI because each platform measures a
+// different width, and each platform only ever tested its own. Every link-layout
+// test (T63, T65-T67, T69, T71, T72) now runs once per set, on every platform:
+//   native   this platform's real measurement (what paint() draws with here)
+//   mac      macOS widths:   "Block 2 <-> Block 3" = 96.2, "50%" = 32.0
+//   win      Windows widths:                         89.1,         29.9
+//   x0.85 / x1.15   the mac set scaled, as a margin on either side.
+// A set fixes the width of the REFERENCE label ("Block 2 <-> Block 3" / "50%");
+// every other text is the real measurement scaled by the same factor, so longer
+// names stay longer. Widths still come only from LinkLabelMetrics.
+struct LinkWidthSet { const char* name; float refName, refPill; };   // ref <= 0: native
+static const LinkWidthSet kLinkWidthSets[] = {
+    { "native", 0.0f, 0.0f },
+    { "mac",    96.2f, 32.0f },
+    { "win",    89.1f, 29.9f },
+    { "x0.85",  96.2f * 0.85f, 32.0f * 0.85f },
+    { "x1.15",  96.2f * 1.15f, 32.0f * 1.15f },
+};
+static const juce::String kLinkRefName = "Block 2 <-> Block 3";
+static float linkNameW(const LinkWidthSet& s, const juce::String& text) {
+    const auto f = LinkLabelMetrics::nameFont();
+    const float w = LinkLabelMetrics::nameWidth(f, text);
+    return s.refName <= 0.0f ? w : w * s.refName / LinkLabelMetrics::nameWidth(f, kLinkRefName);
+}
+static float linkPillW(const LinkWidthSet& s, const juce::String& text) {
+    const auto f = LinkLabelMetrics::pillFont();
+    const float w = LinkLabelMetrics::pillWidth(f, text);
+    return s.refPill <= 0.0f ? w : w * s.refPill / LinkLabelMetrics::pillWidth(f, LinkLabelMetrics::pillText(0.5f));
+}
+static juce::String withSet(const char* test, const LinkWidthSet& s) {   // "T63 ..." -> "T63[mac] ..."
+    const juce::String t(test);
+    return t.upToFirstOccurrenceOf(" ", false, false) + "[" + s.name + "]"
+         + t.fromFirstOccurrenceOf(" ", true, false);
+}
+
 static std::shared_ptr<juce::AudioBuffer<float>> makeBuf(int len = 1000) {
     auto b = std::make_shared<juce::AudioBuffer<float>>(2, len);
     b->clear();
@@ -4389,7 +4425,7 @@ int main(int argc, char* argv[]) {
                             + " " + (defaultPathUntouched ? "BIT-IDENTICAL" : "DIVERGED(BUG)"));
                 }
 
-                { // T63 (PERMANENT, LINKUI 2026-08-22, Carter screenshots): link arc /
+                for (const auto& ws : kLinkWidthSets) { // T63 (PERMANENT, LINKUI 2026-08-22, Carter screenshots): link arc /
                   // label geometry, asserted headlessly against the PURE layout pass
                   // (Source/UI/LinkArcLayout.h) that BlockLinkOverlay::paint consumes.
                   // Scenario: one 3-block stack (S1/S2/S3, identical centre X) plus a
@@ -4422,24 +4458,21 @@ int main(int argc, char* argv[]) {
                     const juce::Rectangle<float> tX  = tileRect(colX + 140.0f, 130.0f);
                     std::vector<juce::Rectangle<float>> reserved { tS1, tS2, tS3, tX };
 
-                    auto anchorOf = [](const juce::Rectangle<float>& r) {
-                        Anchor a; a.x = r.getCentreX(); a.y = r.getCentreY(); a.valid = true;
-                        return a;
+                    // Anchors come from the app's own function (2026-12-09): S1-S3 are
+                    // stack members, so -- exactly as in BlockLinkOverlay::paint -- they
+                    // carry their tile and anchor on its edge; X is unstacked. The old
+                    // hand-built centre anchors described a layout the app never draws.
+                    auto anchorOf = [&](const juce::Rectangle<float>& r) {
+                        return anchorForTile(r, r != tX);
                     };
                     // Widths come from the SAME fonts, text, measurement call and
-                    // padding BlockLinkOverlay::paint uses. They are deliberately
-                    // NOT constants: a hardcoded 96/34 measured on a Mac is what
-                    // let this test stay green on Windows while labels overlapped.
-                    const auto nameFont63 = LinkLabelMetrics::nameFont();
-                    const auto pillFont63 = LinkLabelMetrics::pillFont();
+                    // padding BlockLinkOverlay::paint uses, scaled per width set.
                     auto mkLink = [&](const juce::Rectangle<float>& ra, const juce::String& na,
                                       const juce::Rectangle<float>& rb, const juce::String& nb) {
                         LinkIn in;
                         in.a = anchorOf(ra); in.b = anchorOf(rb);
-                        in.labelW = LinkLabelMetrics::nameWidth(nameFont63,
-                                        LinkLabelMetrics::nameText(na, nb));
-                        in.pillW  = LinkLabelMetrics::pillWidth(pillFont63,
-                                        LinkLabelMetrics::pillText(0.5f));
+                        in.labelW = linkNameW(ws, LinkLabelMetrics::nameText(na, nb));
+                        in.pillW  = linkPillW(ws, LinkLabelMetrics::pillText(0.5f));
                         return in;
                     };
                     std::vector<LinkIn> links {
@@ -4500,7 +4533,7 @@ int main(int argc, char* argv[]) {
                     for (auto& p : placed)
                         if (p.visible && !p.offViewport && (!p.labelVisible || p.degraded)) allLabelsDrawn = false;
 
-                    verdict("T63 LINKUI arcs/labels: same-column links bow OUT to the side of the stack (never a vertical line through the tiles), two same-stack brackets differ, no two labels intersect, no label lands on a block tile, all labels clamped inside the strip",
+                    verdict(withSet("T63 LINKUI arcs/labels: same-column links bow OUT to the side of the stack (never a vertical line through the tiles), two same-stack brackets differ, no two labels intersect, no label lands on a block tile, all labels clamped inside the strip", ws).toRawUTF8(),
                             allVisible && sameColFlags && bowsOutside && bracketsDiffer
                             && labelsDisjoint && labelsClearOfTiles && labelsInBounds
                             && allLabelsDrawn,
@@ -4518,7 +4551,7 @@ int main(int argc, char* argv[]) {
                             + juce::String(links[0].pillW, 1));
                 }
 
-                { // T65 (PERMANENT, LINKUI-DENSITY 2026-08-26, Carter screenshot on
+                for (const auto& ws : kLinkWidthSets) { // T65 (PERMANENT, LINKUI-DENSITY 2026-08-26, Carter screenshot on
                   // 86cc4b6): CROSS-COLUMN link labels must not overlap each other when
                   // several links crowd one strip. T63's scenario (2 same-column + 1
                   // cross-column) was too sparse to catch this.
@@ -4556,15 +4589,11 @@ int main(int argc, char* argv[]) {
                     // Real measurement, same path as paint() -- see T63's note. The
                     // block names are the defaults a fresh project produces, so the
                     // widths are the ones a user actually gets.
-                    const auto nameFont65 = LinkLabelMetrics::nameFont();
-                    const auto pillFont65 = LinkLabelMetrics::pillFont();
                     auto mk65 = [&](int a, int b) {
                         LinkIn in; in.a = anchorAt(a); in.b = anchorAt(b);
-                        in.labelW = LinkLabelMetrics::nameWidth(nameFont65,
-                                        LinkLabelMetrics::nameText("Block " + juce::String(a),
-                                                                   "Block " + juce::String(b)));
-                        in.pillW  = LinkLabelMetrics::pillWidth(pillFont65,
-                                        LinkLabelMetrics::pillText(0.5f));
+                        in.labelW = linkNameW(ws, LinkLabelMetrics::nameText("Block " + juce::String(a),
+                                                                             "Block " + juce::String(b)));
+                        in.pillW  = linkPillW(ws, LinkLabelMetrics::pillText(0.5f));
                         return in;
                     };
 
@@ -4615,7 +4644,7 @@ int main(int argc, char* argv[]) {
                     const bool inBoundsD = allInBounds(placedD);
                     const bool drawnD    = allDrawn(placedD);
 
-                    verdict("T65 LINKUI-DENSITY: crowded CROSS-COLUMN link labels never overlap (screenshot case 2<->3,2<->5,3<->5,4<->5 over 5 full-height columns) and stay inside the strip; lane rule also holds for a denser 6-link case",
+                    verdict(withSet("T65 LINKUI-DENSITY: crowded CROSS-COLUMN link labels never overlap (screenshot case 2<->3,2<->5,3<->5,4<->5 over 5 full-height columns) and stay inside the strip; lane rule also holds for a denser 6-link case", ws).toRawUTF8(),
                             overlaps4 == 0 && inBounds4 && drawn4
                             && overlapsD == 0 && inBoundsD && drawnD,
                             juce::String("4-link: overlappingPairs=") + juce::String(overlaps4) + detail4
@@ -4628,7 +4657,7 @@ int main(int argc, char* argv[]) {
                             + juce::String(links65[0].pillW, 1));
                 }
 
-                { // T66 (PERMANENT, LINKUI-ENVELOPE 2026-08-30, Carter Windows
+                for (const auto& ws : kLinkWidthSets) { // T66 (PERMANENT, LINKUI-ENVELOPE 2026-08-30, Carter Windows
                   // screenshot): the no-overlap guarantee must hold across the WHOLE
                   // geometry envelope the UI can actually produce, at the widths the
                   // RUNNING PLATFORM really measures -- not at one lucky strip size
@@ -4650,9 +4679,6 @@ int main(int argc, char* argv[]) {
                   //  (b) NO cell may drop a label (that would satisfy (a) by hiding);
                   //  (c) every placed label stays inside the strip.
                     using namespace LinkArcLayout;
-
-                    const auto nameFont66 = LinkLabelMetrics::nameFont();
-                    const auto pillFont66 = LinkLabelMetrics::pillFont();
 
                     const int heights[] = { SplitLayout::blocksMinH, 160, 180, 200, 220,
                                             260, 300, SplitLayout::blocksDefaultH };
@@ -4692,11 +4718,9 @@ int main(int argc, char* argv[]) {
                             in.a.y = tiles66[(size_t)ia].getCentreY(); in.a.valid = true;
                             in.b.x = tiles66[(size_t)ib].getCentreX();
                             in.b.y = tiles66[(size_t)ib].getCentreY(); in.b.valid = true;
-                            in.labelW = LinkLabelMetrics::nameWidth(nameFont66,
-                                            LinkLabelMetrics::nameText("Block " + juce::String(ia + 1),
-                                                                       "Block " + juce::String(ib + 1)));
-                            in.pillW  = LinkLabelMetrics::pillWidth(pillFont66,
-                                            LinkLabelMetrics::pillText(0.5f));
+                            in.labelW = linkNameW(ws, LinkLabelMetrics::nameText("Block " + juce::String(ia + 1),
+                                                                                 "Block " + juce::String(ib + 1)));
+                            in.pillW  = linkPillW(ws, LinkLabelMetrics::pillText(0.5f));
                             measuredName66 = in.labelW; measuredPill66 = in.pillW;
                             links66.push_back(in);
                         }
@@ -4735,7 +4759,7 @@ int main(int argc, char* argv[]) {
 
                     const int totalCells = (int)(std::size(heights) * std::size(widths)
                                                  * std::size(counts));
-                    verdict("T66 LINKUI-ENVELOPE: across every strip height/width/link-count the UI can produce, and at the widths THIS platform really measures, no two label groups overlap, no label is dropped, none escapes the strip",
+                    verdict(withSet("T66 LINKUI-ENVELOPE: across every strip height/width/link-count the UI can produce, and at the widths THIS platform really measures, no two label groups overlap, no label is dropped, none escapes the strip", ws).toRawUTF8(),
                             badCells == 0,
                             juce::String("cells=") + juce::String(totalCells)
                             + ", badCells=" + juce::String(badCells)
@@ -4747,7 +4771,7 @@ int main(int argc, char* argv[]) {
                             + "/" + juce::String(measuredPill66, 2));
                 }
 
-                { // T67 (PERMANENT, LINKUI-SCROLL 2026-08-30, Carter screenshot on
+                for (const auto& ws : kLinkWidthSets) { // T67 (PERMANENT, LINKUI-SCROLL 2026-08-30, Carter screenshot on
                   // 4a5d1b3): a link label must not outlive its arc. Strip scrolled
                   // right to Blocks 8-15, yet "Block 1 <-> Block 7" and its 50% pill
                   // were still drawn at the LEFT EDGE of the strip.
@@ -4792,17 +4816,13 @@ int main(int argc, char* argv[]) {
                     std::vector<juce::Rectangle<float>> tiles67 {
                         tile67(cxA), tile67(cxB), tile67(cxC), tile67(cxD), tile67(cxE) };
 
-                    const auto nameFont67 = LinkLabelMetrics::nameFont();
-                    const auto pillFont67 = LinkLabelMetrics::pillFont();
                     auto mk67 = [&](float xa, float xb, const juce::String& na,
                                     const juce::String& nb) {
                         LinkIn in;
                         in.a.x = xa; in.a.y = cfg67.cy; in.a.valid = true;
                         in.b.x = xb; in.b.y = cfg67.cy; in.b.valid = true;
-                        in.labelW = LinkLabelMetrics::nameWidth(nameFont67,
-                                        LinkLabelMetrics::nameText(na, nb));
-                        in.pillW  = LinkLabelMetrics::pillWidth(pillFont67,
-                                        LinkLabelMetrics::pillText(0.5f));
+                        in.labelW = linkNameW(ws, LinkLabelMetrics::nameText(na, nb));
+                        in.pillW  = linkPillW(ws, LinkLabelMetrics::pillText(0.5f));
                         return in;
                     };
                     std::vector<LinkIn> links67 {
@@ -4846,7 +4866,7 @@ int main(int argc, char* argv[]) {
                                 && placed67[i].labelBox.intersects(placed67[j].labelBox))
                                 drawnDisjoint = false;
 
-                    verdict("T67 LINKUI-SCROLL: a label is drawn only where its arc is -- both endpoints scrolled off => not drawn at all; partly visible => tracks the arc and is clipped, never shoved inward to stay whole; fully visible => unchanged; drawn labels still disjoint",
+                    verdict(withSet("T67 LINKUI-SCROLL: a label is drawn only where its arc is -- both endpoints scrolled off => not drawn at all; partly visible => tracks the arc and is clipped, never shoved inward to stay whole; fully visible => unchanged; drawn labels still disjoint", ws).toRawUTF8(),
                             culled && partial && normal && drawnDisjoint,
                             juce::String("(a) offscreenLabelDrawn=")
                             + (placed67[0].labelVisible ? "Y(BUG)" : "n")
@@ -4960,7 +4980,7 @@ int main(int argc, char* argv[]) {
                             juce::String(ok) + "/" + juce::String((int)std::size(cases)) + " scenarios" + bad);
                 }
 
-                { // T71 (PERMANENT, MEMBER ANCHORS + BANNER 2026-11-23):
+                for (const auto& ws : kLinkWidthSets) { // T71 (PERMANENT, MEMBER ANCHORS + BANNER 2026-11-23):
                   //  (a) a stacked end sits on ITS tile's edge facing the other end, at the
                   //      tile's vertical centre; (b) 3 ends on one edge are 6px apart,
                   //      centred on that centre; (c) a link to the BASE anchors on the base
@@ -4975,7 +4995,8 @@ int main(int argc, char* argv[]) {
                                                               a.valid = true; a.stacked = true; a.tile = r; return a; };
                     auto uns = [](juce::Rectangle<float> r) { Anchor a; a.x = r.getCentreX(); a.y = r.getCentreY();
                                                               a.valid = true; return a; };
-                    auto L = [](Anchor a, Anchor b) { LinkIn l; l.a = a; l.b = b; l.labelW = 90; l.pillW = 32; return l; };
+                    auto L = [&](Anchor a, Anchor b) { LinkIn l; l.a = a; l.b = b; l.labelW = linkNameW(ws, kLinkRefName);
+                                                           l.pillW = linkPillW(ws, "50%"); return l; };
                     // mid <-> u1, u2, u3 (three ends on mid's right edge); base <-> u1
                     std::vector<LinkIn> in71 { L(mem(mid), uns(u1)), L(mem(mid), uns(u2)), L(mem(mid), uns(u3)),
                                                L(mem(base), uns(u2)) };
@@ -4997,7 +5018,7 @@ int main(int argc, char* argv[]) {
                     Anchor empty = mem(mid); empty.tile = {};               // member rect not set yet
                     const auto pE = layout({ L(empty, uns(u1)) }, c71, {});
                     const bool noFallback = !pE[0].visible && !pE[0].labelVisible;
-                    verdict("T71 MEMBER-ANCHORS+BANNER: member ends on their own tile's facing edge at its vertical centre, 6px spread centred, base link on the base tile, empty member rect never falls back to the column centre, no label covers the banner",
+                    verdict(withSet("T71 MEMBER-ANCHORS+BANNER: member ends on their own tile's facing edge at its vertical centre, 6px spread centred, base link on the base tile, empty member rect never falls back to the column centre, no label covers the banner", ws).toRawUTF8(),
                             onEdge && spread && baseTile && noFallback && bannerFree && disjoint,
                             juce::String("onEdge=") + (onEdge ? "y" : "N") + " ys=" + juce::String(ys[0], 1) + "/" + juce::String(ys[1], 1)
                             + "/" + juce::String(ys[2], 1) + " (centre " + juce::String(mid.getCentreY(), 1) + ") spread=" + (spread ? "y" : "N")
@@ -5005,7 +5026,7 @@ int main(int argc, char* argv[]) {
                             + " bannerFree=" + (bannerFree ? "y" : "N") + " disjoint=" + (disjoint ? "y" : "N"));
                 }
 
-                { // T72 (PERMANENT, ARC DIRECTION 2026-11-23): a cross-column link with a
+                for (const auto& ws : kLinkWidthSets) { // T72 (PERMANENT, ARC DIRECTION 2026-11-23): a cross-column link with a
                   // STACKED end bulges DOWN when its anchors average below the strip's
                   // vertical centre, UP otherwise; an exact tie follows the link's fixed
                   // tieBulgesDown. Arcs stay inside the strip; labels on/leadered to their
@@ -5018,7 +5039,8 @@ int main(int argc, char* argv[]) {
                     auto mem = [](juce::Rectangle<float> r) { Anchor a; a.x = r.getCentreX(); a.y = r.getCentreY();
                                                               a.valid = true; a.stacked = true; a.tile = r; return a; };
                     auto uns = [](juce::Rectangle<float> r) { Anchor a; a.x = r.getCentreX(); a.y = r.getCentreY(); a.valid = true; return a; };
-                    auto L = [](Anchor a, Anchor b, bool tie = false) { LinkIn l; l.a = a; l.b = b; l.labelW = 90; l.pillW = 32;
+                    auto L = [&](Anchor a, Anchor b, bool tie = false) { LinkIn l; l.a = a; l.b = b; l.labelW = linkNameW(ws, kLinkRefName);
+                                                                         l.pillW = linkPillW(ws, "50%");
                                                                          l.tieBulgesDown = tie; return l; };
                     std::vector<LinkIn> in72 { L(mem(sLow), mem(tLow)),          // 0: avg below  -> DOWN
                                                L(mem(sTop), mem(tTop)),          // 1: avg above  -> UP
@@ -5050,7 +5072,7 @@ int main(int argc, char* argv[]) {
                     juce::String ctl;
                     for (auto& p : p72) ctl << " " << juce::String(p.arcControlY, 1);
                     ctl << " tie(dn/up)=" << juce::String(tieDn[0].arcControlY, 1) << "/" << juce::String(tieUp[0].arcControlY, 1);
-                    verdict("T72 ARC-DIRECTION: stack-touching links bulge DOWN when their anchors average below the strip centre, UP otherwise, exact tie by the link's fixed bit; unstacked links UP; arcs and labels inside the strip; labels on their curve (or leadered), disjoint; deterministic",
+                    verdict(withSet("T72 ARC-DIRECTION: stack-touching links bulge DOWN when their anchors average below the strip centre, UP otherwise, exact tie by the link's fixed bit; unstacked links UP; arcs and labels inside the strip; labels on their curve (or leadered), disjoint; deterministic", ws).toRawUTF8(),
                             dirs && inside && onCurve && disjoint && same,
                             juce::String("dirs=") + (dirs ? "y" : "N") + " ctrlY=" + ctl + " inside=" + (inside ? "y" : "N")
                             + " onCurve=" + (onCurve ? "y" : "N") + " disjoint=" + (disjoint ? "y" : "N") + " deterministic=" + (same ? "y" : "N"));
@@ -5074,7 +5096,7 @@ int main(int argc, char* argv[]) {
                             juce::String("noFocus=") + (none ? "y" : "N") + " focusB=" + (focB ? "y" : "N") + " focusTouchingNothing=" + (noTouch ? "y" : "N"));
                 }
 
-                { // T69 (PERMANENT, STACK-MEMBER LINK ANCHORS 2026-11-13): cross-column
+                for (const auto& ws : kLinkWidthSets) { // T69 (PERMANENT, STACK-MEMBER LINK ANCHORS 2026-11-13): cross-column
                   // links between members of two stacks used to anchor at the column
                   // centre at mid-height, so B1<->D1 and B2<->D2 drew as ONE curve.
                   // Each must now leave its own member tile's facing side edge.
@@ -5089,7 +5111,7 @@ int main(int argc, char* argv[]) {
                     };
                     LinkIn l1, l2;
                     l1.a = anc(b1); l1.b = anc(d1); l2.a = anc(b2); l2.b = anc(d2);
-                    l1.labelW = l2.labelW = 90.0f; l1.pillW = l2.pillW = 32.0f;
+                    l1.labelW = l2.labelW = linkNameW(ws, kLinkRefName); l1.pillW = l2.pillW = linkPillW(ws, "50%");
                     const auto p69 = layout({ l1, l2 }, c69, { b1, b2, d1, d2 });
                     auto onEdge = [](float x, float y, juce::Rectangle<float> r, float edgeX) {
                         return std::abs(x - edgeX) < 0.5f && y > r.getY() && y < r.getBottom();
@@ -5103,7 +5125,7 @@ int main(int argc, char* argv[]) {
                         && std::abs(p69[0].anchorY1 - p69[1].anchorY1) > 20.0f;
                     const bool labelsOk = p69.size() == 2 && p69[0].labelVisible && p69[1].labelVisible
                         && !p69[0].labelBox.intersects(p69[1].labelBox);
-                    verdict("T69 LINK-STACK-ANCHORS: a cross-column link between stack members leaves each member tile's facing side edge, so two such links are distinct curves; both labels drawn, disjoint",
+                    verdict(withSet("T69 LINK-STACK-ANCHORS: a cross-column link between stack members leaves each member tile's facing side edge, so two such links are distinct curves; both labels drawn, disjoint", ws).toRawUTF8(),
                             edges && distinct && labelsOk,
                             juce::String("onMemberEdges=") + (edges ? "y" : "N")
                             + " distinctCurves=" + (distinct ? "y" : "N")

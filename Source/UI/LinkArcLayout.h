@@ -78,6 +78,19 @@ struct Anchor {
     juce::Rectangle<float> tile;      ///< that member's tile rect (needed when stacked)
 };
 
+/** THE anchor for a block tile: BlockLinkOverlay::paint builds every endpoint with
+ *  this, and the harness must too, so a test cannot hand-write an anchor the app
+ *  never produces (T63 used bare centres while the app anchored members on edges). */
+inline Anchor anchorForTile(juce::Rectangle<float> tile, bool stacked) {
+    Anchor a;
+    a.x = tile.getCentreX();
+    a.y = tile.getCentreY();
+    a.valid   = true;
+    a.tile    = tile;
+    a.stacked = stacked;
+    return a;
+}
+
 struct LinkIn {
     Anchor a, b;
     /** Fixed per-link tie-break for the arc direction rule (2026-11-23): used only

@@ -63,17 +63,11 @@ void BlockLinkOverlay::paint(juce::Graphics& g) {
         reserved.push_back(it.getValue().toFloat());
 
     auto anchorFor = [&](const juce::String& id) {
-        LinkArcLayout::Anchor a;
-        if (blockBounds.contains(id)) {
-            auto r = blockBounds[id].toFloat();
-            a.x = r.getCentreX();
-            a.y = r.getCentreY();
-            a.valid = true;
-            a.tile  = r;
-            if (auto* b = project->getBlockById(id)) a.stacked = b->stackGroup >= 0;
-            cfg.colHalfW = r.getWidth() * 0.5f;   // tiles are uniform width
-        }
-        return a;
+        if (!blockBounds.contains(id)) return LinkArcLayout::Anchor{};
+        const auto r = blockBounds[id].toFloat();
+        const auto* b = project->getBlockById(id);
+        cfg.colHalfW = r.getWidth() * 0.5f;   // tiles are uniform width
+        return LinkArcLayout::anchorForTile(r, b != nullptr && b->stackGroup >= 0);
     };
 
     for (auto* link : project->links) {
